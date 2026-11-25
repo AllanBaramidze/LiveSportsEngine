@@ -37,7 +37,6 @@ class EspnClient:
         """
         self._http = httpx.AsyncClient(base_url=BASE_URL, timeout=timeout)
 
-
     async def __aenter__(self) -> Self:
         return self
 
@@ -56,7 +55,6 @@ class EspnClient:
         response = await self._http.get(url, params={"limit": LIMIT,"page": page})
         response.raise_for_status()
         return response.json()
-
 
     async def get_scoreboard(self, sport: str, league: str, day: date) -> dict[str, Any]:
         """Fetch every event of one league on one day.
@@ -90,8 +88,7 @@ class EspnClient:
         response.raise_for_status()
         return response.json()
 
-    async def _fetch_pages(
-        self, prob_url: str, plays_url: str, pages: list[int]
+    async def _fetch_pages(self, prob_url: str, plays_url: str, pages: list[int]
     ) -> dict[int, tuple[dict[str, Any], dict[str, Any]]]:
         """Fetch the same page numbers from the probabilities and plays lists, all at once.
 

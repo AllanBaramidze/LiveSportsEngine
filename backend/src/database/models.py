@@ -57,6 +57,14 @@ class Match(Base):
     away_score: Mapped[str] = mapped_column(String(16), server_default="0")
     date: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     poly_slug: Mapped[str | None]
+    predicted_home: Mapped[Decimal | None]
+    predicted_away: Mapped[Decimal | None]
+    predicted_tie: Mapped[Decimal | None]
+    pts_margin_diff: Mapped[Decimal | None]
+    home_expected_pts: Mapped[Decimal | None]
+    away_expected_pts: Mapped[Decimal | None]
+    matchup_quality: Mapped[Decimal | None]
+    predicted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
     def __repr__(self) -> str:

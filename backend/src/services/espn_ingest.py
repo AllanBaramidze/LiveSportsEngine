@@ -8,8 +8,8 @@ import asyncio
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from glide import GlideClient
 
+from glide import GlideClient
 
 from src.client.espn.espn_client import EspnClient
 from src.client.espn.parser import parse_observations, parse_scoreboard, parse_state
