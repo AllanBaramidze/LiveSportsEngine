@@ -16,5 +16,8 @@ __pycache__/
 # JetBrains
 .idea/
 
+# Personal learning notes (local only)
+.vibe-wise/
+
 # macOS
 .DS_Store
