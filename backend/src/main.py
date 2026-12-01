@@ -1,12 +1,13 @@
 """Entry point: runs the ESPN polling loops until stopped.
 
 Start it from the repo root with `uv run python -m src.main` (Postgres and Valkey must be up).
-Four independent loops run side by side. They hand work over through `matches`: the `status`
+Five independent loops run side by side. They hand work over through `matches`: the `status`
 column (`pre` -> `in` -> `post`) and, for Polymarket, `poly_slug`. The only shared variable is
-an event that holds linking back until the first schedule run has finished:
+an event that holds linking and predictions back until the first schedule run has finished:
 
 * daily schedule: add the next 7 days of games as `pre`;
 * pre-game check: flip games that have started from `pre` to `in`;
+* pregame predictions: overwrite ESPN's prediction on `pre` games starting soon;
 * in-game poll: save win-probability readings for `in` games and flip finished ones to `post`;
 * Polymarket link: find each live or upcoming game's Polymarket event and save its slug.
 
@@ -31,6 +32,7 @@ from src.services.espn_ingest import (
     ingest_days,
     poll_in_game,
     refresh_statuses,
+    refresh_pregame,
 )
 from src.services.polymarket_link import link_upcoming
 
@@ -39,6 +41,8 @@ POLL_ONCE_DAY = 86400  # daily schedule: 24 h
 POLL_SECONDS_INGAME = 10  # in-game poll
 POLL_PREGAME = 60  # pre-game check
 POLL_LINKS = 600  # Polymarket link: picks up late listings and retries after an outage
+POLL_PREDICTIONS = 600  # pregame predictions: 10 min
+PREDICTION_WINDOW = timedelta(hours=8)  # only games starting this soon get predictions
 # ESPN's `dates=` follows the US Eastern calendar, so "today" must too,
 # whatever timezone this machine (or a future server) is in.
 ESPN_TZ = ZoneInfo("America/New_York")
@@ -54,7 +58,8 @@ async def run_once_daily(schedule_ready: asyncio.Event) -> None:
     doesn't stop the others.
 
     Args:
-        schedule_ready: Set when the run ends, even if it failed, to let linking start.
+        schedule_ready: Set when the run ends, even if it failed, to let linking and
+            predictions start.
     """
 
     today = datetime.now(ESPN_TZ).date()  # is today's date
@@ -94,6 +99,33 @@ async def query_pre() -> None:
         else:
             log.info("[%s] stats -> %s", espn_id, result)
 
+async def query_predictions(schedule_ready: asyncio.Event) -> None:
+    """Save the latest pregame prediction for each `pre` game starting within the window.
+
+    Games further away than `PREDICTION_WINDOW`, or past their scheduled start, are skipped, so
+    a game keeps the last prediction saved for it. Failures are logged per game.
+
+    Args:
+        schedule_ready: Waited on, so a fresh database has games before the first run.
+    """
+    await schedule_ready.wait()
+    log.info("Querying pregame predictions")
+    now = datetime.now(UTC)
+    async with SessionLocal() as session:
+        games = await matches.list_due_pregame(
+            session, now=now, lead=PREDICTION_WINDOW, max_overdue=timedelta(0)
+        )
+        if not games:
+            log.info("No games found for predictions")
+            return
+
+    results = await refresh_pregame(games)
+    failed = 0
+    for espn_id, result in results.items():
+        if isinstance(result, BaseException):
+            failed += 1
+            log.error("[%s] prediction failed: %r", espn_id, result)
+    log.info("Saved %d of %d predictions", len(results) - failed, len(results))
 
 async def query_ingame(valkey: GlideClient) -> None:
     """Poll every live game and save its new or edited win-probability readings.
@@ -163,7 +195,7 @@ async def every(seconds: int, name: str, job: Callable[[], Awaitable[None]]) -> 
 
 
 async def main() -> None:
-    """Connect to Valkey, run the four loops together, and clean up on exit.
+    """Connect to Valkey, run the five loops together, and clean up on exit.
 
     The loops run inside an `asyncio.TaskGroup`: if one raises an unhandled error the others
     are cancelled too. The Valkey client and the database engine are always closed afterwards.
@@ -175,6 +207,7 @@ async def main() -> None:
         async with asyncio.TaskGroup() as tg:
             tg.create_task(every(POLL_ONCE_DAY, "daily schedule", partial(run_once_daily, schedule_ready)))
             tg.create_task(every(POLL_PREGAME, "pregame check", query_pre))
+            tg.create_task(every(POLL_PREDICTIONS, "predictions", partial(query_predictions, schedule_ready)))
             tg.create_task(every(POLL_SECONDS_INGAME, "ingame check", partial(query_ingame, valkey)))
             tg.create_task(every(POLL_LINKS, "polymarket link", partial(query_links, schedule_ready, set())))
     finally:

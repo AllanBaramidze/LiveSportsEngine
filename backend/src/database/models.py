@@ -40,6 +40,17 @@ class Match(Base):
         date: Scheduled start time (UTC instant).
         poly_slug: Polymarket event slug used to find this game's market; `None` if unknown.
             Copied from Polymarket by `services/polymarket_link.py`, never built from parts.
+        predicted_home: ESPN's pregame home win chance, 0 to 100.
+        predicted_away: ESPN's pregame away win chance, 0 to 100.
+        predicted_tie: Pregame tie chance, 0 to 100; `None` when ESPN sends none.
+        pts_margin_diff: Predicted point margin from home's side; positive means home is favored.
+        home_expected_pts: Expected home points; `None` when ESPN sends none.
+        away_expected_pts: Expected away points; `None` when ESPN sends none.
+        matchup_quality: ESPN's matchup quality score.
+        predicted_at: When ESPN last changed the prediction.
+
+    The prediction columns are overwritten while the game is `pre` and stay `None` for a game
+    that never had one saved.
     """
 
     __tablename__ = "matches"

@@ -11,8 +11,9 @@ from typing import Any
 
 from glide import GlideClient
 
+from src.schemas.pregame import PregameCreate
 from src.client.espn.espn_client import EspnClient
-from src.client.espn.parser import parse_observations, parse_scoreboard, parse_state
+from src.client.espn.parser import parse_observations, parse_scoreboard, parse_state, parse_pregame
 from src.database import valkey as valkey_store
 from src.database.database import SessionLocal
 from src.database.models import Match
@@ -104,6 +105,41 @@ async def refresh_statuses(games: Sequence[Match]) -> dict[str, str | BaseExcept
                 changes[game.espn_id] = state
         await session.commit()
     return changes
+
+async def refresh_pregame(games: Sequence[Match]) -> dict[str, PregameCreate | BaseException]:
+    """Fetch each game's pregame prediction and overwrite it on its row, in one commit.
+
+    The database only changes rows still marked `pre`, so a game that went `in` while ESPN was
+    being asked keeps its previous prediction (it is still listed in the result).
+
+    Args:
+        games: Games still `pre` (all requested at once).
+
+    Returns:
+        `{espn_id: prediction}` for each game fetched and parsed, or the exception for a game
+        whose request failed or whose response could not be parsed.
+    """
+    async with EspnClient() as espn:
+        responses = await asyncio.gather(
+            *(espn.get_pre_match_predictions(g.sport, g.league, g.espn_id) for g in games),
+            return_exceptions=True,
+        )
+    results: dict[str, PregameCreate | BaseException] = {}
+    async with SessionLocal() as session:
+        for game, response in zip(games, responses, strict=True):
+            if isinstance(response, BaseException):
+                results[game.espn_id] = response
+                continue
+            try:
+                prediction = parse_pregame(response)
+            except (KeyError, ValueError) as error:
+                results[game.espn_id] = error
+                continue
+            await matches.update_pregame(session, game.espn_id, prediction)
+            results[game.espn_id] = prediction
+        await session.commit()
+    return results
+
 
 async def fetch_game(espn: EspnClient, valkey: GlideClient, game: Match) -> tuple[dict[str, Any], datetime]:
     """Get one game's newest readings and plays, and the moment they arrived.

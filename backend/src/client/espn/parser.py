@@ -11,23 +11,56 @@ from src.schemas.espn_observation import EspnObservationCreate
 from src.schemas.match import MatchCreate
 from src.schemas.pregame import PregameCreate
 
-def parse_pregame(data: dict[str, Any]) -> list[PregameCreate]: #TODO finish method
-    
-    values = {stats["name"]: stats["displayValue"] for stats in data["awayTeam"]["statistics"]}
-    game = []
-    game.append(
-        PregameCreate(
-            predicted_away=values["gameProjection"],
-            matchup_quality=values["matchupQuality"],
-            predicted_away_chance_loss=values["teamChanceLoss"],
-            pts_margin_diff=values["teamPredPtDiff"],
-            away_expected_pts=values["teamExpectedPts"],
-            home_expected_pts=values["oppExpectedPts"],
-        )
-    )
-    return game
-    
+def parse_pregame(data: dict[str, Any]) -> PregameCreate:
+    """Turn ESPN's `/predictor` JSON into a `PregameCreate` told from home and away's sides.
 
+    ESPN writes the statistics from one team's point of view: `team...` values belong to that
+    team and `opp...` values to its opponent. The home block is used when it has statistics
+    (as in NFL), otherwise the away block (as in NBA), and the values are assigned to home and
+    away accordingly.
+
+    Args:
+        data: Response of the core `/predictor` endpoint.
+
+    Returns:
+        The game's prediction. Tie chance and expected points are `None` when ESPN sends none.
+
+    Raises:
+        KeyError: A required block or statistic is missing.
+        pydantic.ValidationError: A value has the wrong type.
+    """
+    # Which block has the stats? NFL has them under homeTeam, NBA has only awayTeam
+    stats_are_home = "statistics" in data["homeTeam"]
+    side = "homeTeam" if stats_are_home else "awayTeam"
+    values = {stat["name"]: stat["value"] for stat in data[side]["statistics"]}
+
+    # Read them all
+    team_prob = values["gameProjection"]
+    opp_prob = values["teamChanceLoss"]
+    team_margin = values["teamPredPtDiff"]
+    team_pts = values.get("teamExpectedPts")
+    opp_pts = values.get("oppExpectedPts")
+
+    # Translate them
+    if stats_are_home:
+        home_prob, away_prob = team_prob, opp_prob
+        home_pts, away_pts = team_pts, opp_pts
+        home_margin = team_margin
+    else:
+        home_prob, away_prob = opp_prob, team_prob
+        home_pts, away_pts = opp_pts, team_pts
+        home_margin = -team_margin
+
+    return PregameCreate(
+        predicted_home=home_prob,
+        predicted_away=away_prob,
+        predicted_tie=values.get("teamChanceTie"),
+        pts_margin_diff=home_margin,
+        home_expected_pts=home_pts,
+        away_expected_pts=away_pts,
+        matchup_quality=values["matchupQuality"],
+        predicted_at=data["lastModified"],
+    )
 
 
 def parse_scoreboard(data: dict[str, Any], league: str, sport: str) -> list[MatchCreate]:

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database.models import Match
 from src.schemas.match import MatchCreate
+from src.schemas.pregame import PregameCreate
 
 # --- writes 
 
@@ -57,6 +58,16 @@ async def upsert_matches(session: AsyncSession, games: Sequence[MatchCreate]) ->
 async def update_status(session: AsyncSession, espn_id: str, status: str) -> None:
     """Set one game's status (`pre`, `in` or `post`). The caller commits."""
     stmt = update(Match).where(Match.espn_id == espn_id).values(status=status)
+    await session.execute(stmt)
+
+async def update_pregame(session: AsyncSession, espn_id: str, prediction: PregameCreate) -> None:
+    """Overwrite one game's pregame prediction, only while it is still 'pre'. The caller commits."""
+    stmt = (
+        update(Match)
+        .where(Match.espn_id == espn_id)
+        .where(Match.status == "pre")
+        .values(**prediction.model_dump())
+    )
     await session.execute(stmt)
 
 async def update_score(session: AsyncSession, espn_id: str, home_score: int, away_score: int) -> None:
@@ -126,17 +137,18 @@ async def list_due_pregame(session: AsyncSession, *,
                            now: datetime,
                            lead: timedelta,
                            max_overdue: timedelta) -> Sequence[Match]:
-    """Games still marked `pre` that are due for a status check, earliest first.
+    """Games still marked `pre` whose start falls in a window around `now`, earliest first.
 
     A game is due when it starts at or before `now + lead` (about to start, or already started)
     and no earlier than `now - max_overdue` (so a game ESPN never flips is eventually dropped).
-    This is a filter only: how often it runs is decided in `main.py`.
+    The status check uses a short window around the start; the pregame predictions use a long
+    `lead` and no overdue time. This is a filter only: how often it runs is decided in `main.py`.
 
     Args:
         session: Open session.
         now: The current time (timezone-aware).
         lead: How long before the start a game counts as due.
-        max_overdue: How long after the scheduled start a `pre` game keeps being checked.
+        max_overdue: How long after the scheduled start a `pre` game is still included.
     """
     stmt = (
         select(Match)
