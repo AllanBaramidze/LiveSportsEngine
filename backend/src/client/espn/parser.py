@@ -9,6 +9,25 @@ from typing import Any
 
 from src.schemas.espn_observation import EspnObservationCreate
 from src.schemas.match import MatchCreate
+from src.schemas.pregame import PregameCreate
+
+def parse_pregame(data: dict[str, Any]) -> list[PregameCreate]: #TODO finish method
+    
+    values = {stats["name"]: stats["displayValue"] for stats in data["awayTeam"]["statistics"]}
+    game = []
+    game.append(
+        PregameCreate(
+            predicted_away=values["gameProjection"],
+            matchup_quality=values["matchupQuality"],
+            predicted_away_chance_loss=values["teamChanceLoss"],
+            pts_margin_diff=values["teamPredPtDiff"],
+            away_expected_pts=values["teamExpectedPts"],
+            home_expected_pts=values["oppExpectedPts"],
+        )
+    )
+    return game
+    
+
 
 
 def parse_scoreboard(data: dict[str, Any], league: str, sport: str) -> list[MatchCreate]:

@@ -161,6 +161,19 @@ class EspnClient:
             "plays": [item for _, plays in ordered for item in plays["items"]],
         }
 
+    async def get_pre_match_predictions(self, sport: str, league: str, espn_id:str) -> dict[str, Any]:
+        """ Fetch a game's prematch predictions
+
+        :param sport:
+        :param league:
+        :param espn_id:
+        :return: JSON with - Win Probability, Chance of Loss, Predicted Point Diff, Exp. Pts both teams, Matchup Quality
+
+        """
+        response = await self._http.get(f"{CORE_URL}/{sport}/leagues/{league}/events/{espn_id}/competitions/{espn_id}/predictor")
+        response.raise_for_status()
+        return response.json()
+
 
 
 
