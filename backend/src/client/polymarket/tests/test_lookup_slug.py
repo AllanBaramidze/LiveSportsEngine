@@ -1,5 +1,3 @@
-# TODO(poly 1): scratch script, not a test. Save its output as a JSON fixture and write real
-#   parse_market tests in backend/tests/, then delete this file.
 import httpx
 import json
 

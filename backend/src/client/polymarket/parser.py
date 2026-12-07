@@ -42,28 +42,5 @@ def parse_games(events: Iterable[dict[str, Any]]) -> list[PolymarketGame]:
     return list(games.values())
 
 
-# TODO(poly 1): finish parse_market (once per game). Gamma `/markets?slug=` -> PolymarketMatchCreate.
-#   1. empty list -> None
-#   2. pick the market with sportsMarketType == "moneyline"
-#   3. enableOrderBook false or closed true -> None
-#   4. json.loads `outcomes` and `clobTokenIds` (both are JSON strings), zip(strict=True)
-#   5. map home/away by team name, never list order; no unique match -> ValueError.
-#      same_team lives in services/game_matching.py: move it to a shared module first,
-#      the parser shouldn't import from services.
-#   6. fill: conditionId, events[0].gameId, events[0].startTime, orderPriceMinTickSize,
-#      orderMinSize, feeSchedule.rate (0 if feesEnabled is false), secondsDelay, clearBookOnStart
 def parse_market(markets: list[dict[str, Any]], espn_id: str, home_team: str, away_team: str):
     raise NotImplementedError
-
-
-# TODO(poly 6): parse_gamma_snapshot (every poll): the Gamma half of an observation.
-#   - home is first only if clobTokenIds[0] == the stored home_token_id (no name matching here)
-#   - otherwise flip: bid = 1 - ask, ask = 1 - bid, last = 1 - last, price = outcomePrices[1]
-#   - also: spread, volume, liquidity, updatedAt. Missing values -> None
-#   - same function for pre and live games
-
-# TODO(poly 7): parse_book (every poll): the CLOB book of the home token.
-#   - the API lists levels worst first: reverse, keep the best 10
-#   - levels as (float, float) pairs, because JSONB can't store Decimal
-#   - bid_depth / ask_depth = total size of the kept levels
-#   - `timestamp` is epoch milliseconds -> aware UTC datetime. Empty book is normal at tip-off
