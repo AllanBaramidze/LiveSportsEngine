@@ -15,7 +15,9 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -137,3 +139,121 @@ class EspnObservation(Base):
     espn_reading_count: Mapped[int] = mapped_column(Integer)
     home_score: Mapped[int] = mapped_column(Integer)
     away_score: Mapped[int] = mapped_column(Integer)
+
+class PolymarketMatch(Base):
+    """One Polymarket market for one game: the fixed details needed to price and record it.
+
+    Created once, when the game's market is first looked up, and never updated. Prices are not
+    stored here; they go to `polymarket_observations`.
+
+    Attributes:
+        id: Surrogate key; what `polymarket_observations.market_id` points to.
+        espn_id: The game, a foreign key to `matches.espn_id`.
+        market_type: `moneyline` for now; spreads and totals would be further rows.
+        condition_id: Polymarket's id for the market (`conditionId`).
+        home_token_id: CLOB token of the home team's outcome. Text: about 77 digits long.
+        away_token_id: CLOB token of the away team's outcome.
+        poly_game_id: Polymarket's id for the game (`events[0].gameId`); `None` if missing.
+        poly_start: Polymarket's start time (`events[0].startTime`). ESPN's `matches.date` stays
+            the source of truth; this is kept to compare.
+        tick_size: Smallest price step (`orderPriceMinTickSize`), e.g. 0.01.
+        min_order_size: Smallest order, in shares (`orderMinSize`).
+        fee_rate: Taker fee rate (`feeSchedule.rate`); 0 when `feesEnabled` is false.
+            Fee per share = fee_rate * p * (1 - p).
+        seconds_delay: Delay Polymarket applies to in-play orders (`secondsDelay`).
+        clear_book_on_start: Whether resting orders are cancelled at the start
+            (`clearBookOnStart`): expect an empty book around tip-off.
+        created_at: When this row was inserted.
+    """
+
+    __tablename__ = "polymarket_matches"
+
+    __table_args__ = (
+        # One market of each type per game.
+        UniqueConstraint("espn_id", "market_type", name="uq_polymarket_matches_espn_id_market_type"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    espn_id: Mapped[str] = mapped_column(ForeignKey("matches.espn_id"))
+    market_type: Mapped[str] = mapped_column(String(16))
+    condition_id: Mapped[str] = mapped_column(unique=True)
+    home_token_id: Mapped[str]
+    away_token_id: Mapped[str]
+    poly_game_id: Mapped[int | None]
+    poly_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    tick_size: Mapped[Decimal] = mapped_column(Numeric)
+    min_order_size: Mapped[Decimal] = mapped_column(Numeric)
+    fee_rate: Mapped[Decimal] = mapped_column(Numeric)
+    seconds_delay: Mapped[int]
+    clear_book_on_start: Mapped[bool]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    def __repr__(self) -> str:
+        return f"PolymarketMatch(espn_id={self.espn_id!r}, market_type={self.market_type!r})"
+
+
+class PolymarketObservation(Base):
+    """One poll of one Polymarket market: Gamma's summary plus the CLOB order book.
+
+    Rows are appended by the snapshot poller and never updated.
+
+    Every price is from the **home team's view**, whatever order Polymarket lists the outcomes
+    in. Gamma's `bestBid`, `bestAsk` and `lastTradePrice` belong to the first outcome, so when
+    that is the away team they are flipped (home bid = 1 - away ask, home ask = 1 - away bid,
+    home last trade = 1 - away last trade). The book is the home token's own book.
+
+    Gamma and the CLOB are separate requests, so either half of a row can be `None` while the
+    other is filled. The book can also be empty around tip-off (`clear_book_on_start`).
+
+    Three different times are stored; do not mix them up:
+        * `ingest_time`: when this app received the data (UTC).
+        * `gamma_updated_at`: when Gamma last changed the market (`updatedAt`).
+        * `book_time`: the CLOB book's own `timestamp`.
+
+    Attributes:
+        id: Surrogate key.
+        market_id: The market, a foreign key to `polymarket_matches.id`.
+        status: The game's status when polled (`pre` or `in`).
+        ingest_time: When this app received the data (UTC).
+        gamma_updated_at: Gamma's `updatedAt`.
+        home_price: Gamma's displayed price for the home outcome (`outcomePrices`).
+        best_bid: Highest bid for home, from Gamma.
+        best_ask: Lowest ask for home, from Gamma.
+        spread: `best_ask - best_bid`, from Gamma.
+        last_trade_price: Last traded price for home, from Gamma.
+        volume: Total traded since the market opened (cumulative, not per poll). Subtract
+            consecutive rows for the volume between polls.
+        liquidity: Gamma's liquidity figure (Polymarket's own definition).
+        book_time: The CLOB book's `timestamp`.
+        bids: Home token's top bids, best first, as `[[price, size], ...]`.
+        asks: Home token's top asks, best first, as `[[price, size], ...]`.
+        bid_depth: Total size of the stored bid levels.
+        ask_depth: Total size of the stored ask levels.
+    """
+
+    __tablename__ = "polymarket_observations"
+
+    __table_args__ = (
+        # Serves "this market's polls in time order".
+        Index("ix_polymarket_observations_market_id_ingest_time", "market_id", "ingest_time"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    market_id: Mapped[int] = mapped_column(ForeignKey("polymarket_matches.id"))
+    status: Mapped[str] = mapped_column(String(8))
+    ingest_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Gamma
+    gamma_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    home_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    best_bid: Mapped[Decimal | None] = mapped_column(Numeric)
+    best_ask: Mapped[Decimal | None] = mapped_column(Numeric)
+    spread: Mapped[Decimal | None] = mapped_column(Numeric)
+    last_trade_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    volume: Mapped[Decimal | None] = mapped_column(Numeric)
+    liquidity: Mapped[Decimal | None] = mapped_column(Numeric)
+    # CLOB order book (home token)
+    book_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bids: Mapped[list | None] = mapped_column(JSONB)
+    asks: Mapped[list | None] = mapped_column(JSONB)
+    bid_depth: Mapped[Decimal | None] = mapped_column(Numeric)
+    ask_depth: Mapped[Decimal | None] = mapped_column(Numeric)

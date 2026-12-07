@@ -34,3 +34,7 @@ async def set_reading_count(client: GlideClient, espn_id: str, count: int) -> No
 async def delete_reading_count(client: GlideClient, espn_id: str) -> None:
     """Forget a game's reading count (used once the game is finished). Missing keys are fine."""
     await client.delete([reading_count_key(espn_id)])
+
+
+# TODO(poly 11): set / get / delete the latest price per game (key e.g. `poly:latest:{espn_id}`).
+#   Postgres keeps the history; Valkey only holds the newest value for the pricing engine.

@@ -174,6 +174,12 @@ async def query_links(schedule_ready: asyncio.Event, warned: set[str]) -> None:
                 log.warning("[%s] no Polymarket link: %s", game.espn_id, game.matchup)
 
 
+# TODO(poly 5): loop that creates missing market rows (every few minutes). Wait on schedule_ready.
+#   Run this end to end before starting on snapshots (poly 6+).
+
+# TODO(poly 12): snapshot loop: about 60 s for pregame games, 5-10 s for live ones.
+
+
 async def every(seconds: int, name: str, job: Callable[[], Awaitable[None]]) -> None:
     """Run `job` forever: run it, wait `seconds`, repeat.
 

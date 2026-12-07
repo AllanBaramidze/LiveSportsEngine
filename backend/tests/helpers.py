@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from src.database.models import Match
-from src.schemas.polymarket_game import PolymarketGame
+from src.schemas.polymarket_matches import PolymarketGame
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

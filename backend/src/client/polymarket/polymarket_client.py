@@ -87,3 +87,8 @@ class PolymarketClient:
                 raise ValueError(f"Gamma repeated the page cursor {cursor!r}")
             seen_cursors.add(cursor)
             params["after_cursor"] = cursor
+
+    # TODO(poly 2): get_market(slug) -> GET {gammaURL}/markets?slug=... Return the raw list.
+
+    # TODO(poly 8): get_books(token_ids) -> POST {clobURL}/books with [{"token_id": ...}, ...].
+    #   One request covers every live game.

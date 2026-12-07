@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 
 from src.database.models import Match
-from src.schemas.polymarket_game import PolymarketGame
+from src.schemas.polymarket_matches import PolymarketGame
 
 # Two games of a doubleheader start 3+ hours apart, so 1 h can't reach both.
 CLOSE_GAP = timedelta(hours=1)
