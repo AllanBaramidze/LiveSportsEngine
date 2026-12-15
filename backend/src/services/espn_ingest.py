@@ -11,18 +11,28 @@ from typing import Any
 
 from glide import GlideClient
 
-from src.schemas.pregame import PregameCreate
 from src.client.espn.espn_client import EspnClient
-from src.client.espn.parser import parse_observations, parse_scoreboard, parse_state, parse_pregame
+from src.client.espn.parser import (
+    parse_observations,
+    parse_pregame,
+    parse_scoreboard,
+    parse_state,
+)
 from src.database import valkey as valkey_store
 from src.database.database import SessionLocal
 from src.database.models import Match
 from src.database.repositories import espn_observations, matches
 from src.schemas.match import MatchCreate
+from src.schemas.pregame import PregameCreate
 
 # (sport, league) pairs the app tracks. ESPN's sport name is needed in every URL, so it is
 # kept next to the league code. NHL is excluded: ESPN has no NHL win probability.
 LEAGUES = [("football", "nfl"), ("baseball", "mlb"), ("basketball", "nba")]
+
+# How long after its scheduled start a `pre` game is still treated as due. Shared by the
+# pre-game status check and the Polymarket queries so both drop a stale `pre` game at the
+# same point.
+MAX_OVERDUE = timedelta(hours=1)
 
 
 def date_range(start: date, end: date) -> list[date]:

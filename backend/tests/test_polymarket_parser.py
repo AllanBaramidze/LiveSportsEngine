@@ -1,10 +1,22 @@
 import copy
+import json
 import unittest
+from datetime import UTC, datetime
+from decimal import Decimal
 
-from src.client.polymarket.parser import parse_games
-from tests.helpers import at, real_events
+from src.client.polymarket.parser import (
+    parse_book,
+    parse_games,
+    parse_gamma_snapshot,
+    parse_market,
+)
+from tests.helpers import at, load, real_events
 
 NIGHT = "nfl-min-sf-2026-11-23"
+MARKET = "polymarket_market_nba-phi-orl-2026-12-14.json"
+GAME_MARKET = "polymarket_market_nfl-pit-jax-2026-12-15.json"
+BOOKS = "polymarket_books_nfl-pit-jax.json"
+AWAY, HOME = "Philadelphia 76ers", "Orlando Magic"
 
 
 class ParseGamesTest(unittest.TestCase):
@@ -59,3 +71,143 @@ class ParseGamesTest(unittest.TestCase):
             with self.subTest(label):
                 games = parse_games([self.broken(**changes), good])
                 self.assertEqual([g.slug for g in games], ["nfl-mia-buf-2026-11-22"])
+
+
+class ParseMarketTest(unittest.TestCase):
+    def setUp(self):
+        self.fixture = load(MARKET)
+
+    def parse(self, markets=None, home=HOME, away=AWAY):
+        if markets is None:
+            markets = copy.deepcopy(self.fixture)
+        return parse_market(markets, "espn-1", home, away)
+
+    def test_home_listed_second(self):
+        tokens = json.loads(self.fixture[0]["clobTokenIds"])
+        parsed = self.parse()
+        self.assertEqual(parsed.home_token_id, tokens[1])
+        self.assertEqual(parsed.away_token_id, tokens[0])
+
+    def test_home_listed_first_gives_the_same_tokens(self):
+        market = copy.deepcopy(self.fixture[0])
+        market["outcomes"] = json.dumps(list(reversed(json.loads(market["outcomes"]))))
+        market["clobTokenIds"] = json.dumps(list(reversed(json.loads(market["clobTokenIds"]))))
+        listed_first = self.parse([market])
+        listed_second = self.parse()
+        self.assertEqual(listed_first.home_token_id, listed_second.home_token_id)
+        self.assertEqual(listed_first.away_token_id, listed_second.away_token_id)
+
+    def test_empty_list_returns_none(self):
+        self.assertIsNone(self.parse([]))
+
+    def test_closed_market_returns_none(self):
+        market = copy.deepcopy(self.fixture[0])
+        market["closed"] = True
+        self.assertIsNone(self.parse([market]))
+
+    def test_market_without_order_book_returns_none(self):
+        market = copy.deepcopy(self.fixture[0])
+        market["enableOrderBook"] = False
+        self.assertIsNone(self.parse([market]))
+
+    def test_unknown_team_raises(self):
+        with self.assertRaises(ValueError):
+            self.parse(home="Chicago Bulls")
+
+    def test_field_mapping(self):
+        parsed = self.parse()
+        self.assertEqual(parsed.tick_size, Decimal("0.001"))
+
+    def test_fee_rate_is_zero_when_fees_disabled(self):
+        market = copy.deepcopy(self.fixture[0])
+        market["feesEnabled"] = False
+        self.assertEqual(self.parse([market]).fee_rate, Decimal(0))
+
+    def test_missing_events_leaves_game_id_and_start_none(self):
+        market = copy.deepcopy(self.fixture[0])
+        market["events"] = None
+        parsed = self.parse([market])
+        self.assertIsNone(parsed.poly_game_id)
+        self.assertIsNone(parsed.poly_start)
+
+
+class ParseGammaSnapshotTest(unittest.TestCase):
+    def setUp(self):
+        self.market = load(GAME_MARKET)[0]
+        self.tokens = json.loads(self.market["clobTokenIds"])
+
+    def test_home_first_copies_gamma_fields(self):
+        snap = parse_gamma_snapshot(self.market, self.tokens[0])
+        self.assertEqual(snap["home_price"], Decimal("0.115"))
+        self.assertEqual(snap["best_bid"], Decimal("0.11"))
+        self.assertEqual(snap["best_ask"], Decimal("0.12"))
+        self.assertEqual(snap["last_trade_price"], Decimal("0.13"))
+        self.assertEqual(snap["spread"], Decimal("0.01"))
+        self.assertEqual(snap["volume"], Decimal("1053061.737054"))
+        self.assertEqual(snap["liquidity"], Decimal("495649.06121919"))
+        self.assertEqual(snap["gamma_updated_at"], datetime(2026, 12, 15, 3, 3, 29, 822713, tzinfo=UTC))
+
+    def test_home_second_flips_bid_ask_and_last_trade(self):
+        snap = parse_gamma_snapshot(self.market, self.tokens[1])
+        self.assertEqual(snap["home_price"], Decimal("0.885"))
+        self.assertEqual(snap["best_bid"], Decimal(1) - Decimal("0.12"))
+        self.assertEqual(snap["best_ask"], Decimal(1) - Decimal("0.11"))
+        self.assertEqual(snap["last_trade_price"], Decimal(1) - Decimal("0.13"))
+        self.assertEqual(snap["spread"], Decimal("0.01"))
+        self.assertEqual(snap["volume"], Decimal("1053061.737054"))
+        self.assertEqual(snap["liquidity"], Decimal("495649.06121919"))
+
+    def test_missing_best_bid_flips_to_none_ask(self):
+        market = copy.deepcopy(self.market)
+        market["bestBid"] = None
+        snap = parse_gamma_snapshot(market, self.tokens[1])
+        self.assertEqual(snap["best_bid"], Decimal("0.88"))
+        self.assertIsNone(snap["best_ask"])
+
+    def test_token_mismatch_raises(self):
+        with self.assertRaises(ValueError):
+            parse_gamma_snapshot(self.market, "not-a-token")
+
+
+class ParseBookTest(unittest.TestCase):
+    def setUp(self):
+        self.book = load(BOOKS)[0]
+
+    def test_sorts_best_first_and_keeps_top_ten(self):
+        parsed = parse_book(self.book)
+        self.assertEqual(parsed["bids"][0], [0.11, 127564.957477])
+        self.assertEqual(parsed["asks"][0], [0.12, 65545.236666])
+        self.assertEqual(len(parsed["bids"]), 10)
+        self.assertEqual(len(parsed["asks"]), 10)
+        bid_prices = [price for price, _ in parsed["bids"]]
+        ask_prices = [price for price, _ in parsed["asks"]]
+        self.assertEqual(bid_prices, sorted(bid_prices, reverse=True))
+        self.assertEqual(ask_prices, sorted(ask_prices))
+
+    def test_depth_sums_stored_levels(self):
+        parsed = parse_book(self.book)
+        expected_bid = sum((Decimal(str(size)) for _, size in parsed["bids"]), Decimal(0))
+        expected_ask = sum((Decimal(str(size)) for _, size in parsed["asks"]), Decimal(0))
+        self.assertEqual(parsed["bid_depth"], expected_bid)
+        self.assertEqual(parsed["ask_depth"], expected_ask)
+
+    def test_book_time_is_exact_to_the_millisecond(self):
+        parsed = parse_book(self.book)
+        self.assertEqual(parsed["book_time"], datetime(2026, 12, 15, 3, 8, 1, 48000, tzinfo=UTC))
+
+    def test_input_order_does_not_matter(self):
+        reversed_book = copy.deepcopy(self.book)
+        reversed_book["bids"] = list(reversed(reversed_book["bids"]))
+        reversed_book["asks"] = list(reversed(reversed_book["asks"]))
+        self.assertEqual(parse_book(reversed_book), parse_book(self.book))
+
+    def test_empty_book_is_a_real_zero_reading(self):
+        empty = copy.deepcopy(self.book)
+        empty["bids"] = []
+        empty["asks"] = []
+        parsed = parse_book(empty)
+        self.assertEqual(parsed["bids"], [])
+        self.assertEqual(parsed["asks"], [])
+        self.assertEqual(parsed["bid_depth"], Decimal(0))
+        self.assertEqual(parsed["ask_depth"], Decimal(0))
+        self.assertEqual(parsed["book_time"], datetime(2026, 12, 15, 3, 8, 1, 48000, tzinfo=UTC))

@@ -1,7 +1,8 @@
 import unittest
 
 from src.client.polymarket.parser import parse_games
-from src.services.game_matching import match_games, same_team
+from src.client.polymarket.team_names import same_team
+from src.services.game_matching import match_games
 from tests.helpers import game, market, real_events
 
 AWAY, HOME = "New York Knicks", "Boston Celtics"

@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -72,3 +73,83 @@ class ListGameEventsTest(unittest.IsolatedAsyncioTestCase):
         page = {"events": [], "next_cursor": "same"}
         with self.assertRaises(ValueError):
             await self.fetch(httpx.Response(200, json=page), httpx.Response(200, json=page))
+
+
+class GetMarketTest(unittest.IsolatedAsyncioTestCase):
+    async def fetch(self, response):
+        self.requests = []
+
+        def handle(request):
+            self.requests.append(request)
+            return response
+
+        async with PolymarketClient(transport=httpx.MockTransport(handle)) as client:
+            return await client.get_market("nba-phi-orl-2026-12-14")
+
+    async def test_asks_for_one_slug(self):
+        markets = [{"slug": "nba-phi-orl-2026-12-14"}]
+        result = await self.fetch(httpx.Response(200, json=markets))
+        [request] = self.requests
+        self.assertEqual(request.method, "GET")
+        self.assertEqual(request.url.host, "gamma-api.polymarket.com")
+        self.assertEqual(request.url.path, "/markets")
+        self.assertEqual(dict(request.url.params), {"slug": "nba-phi-orl-2026-12-14"})
+        self.assertEqual(result, markets)
+
+    async def test_non_list_body_raises(self):
+        for response in (
+            httpx.Response(200, json={"error": "busy"}),
+            httpx.Response(200, text='"[]"'),
+            httpx.Response(200, text="null"),
+        ):
+            with self.subTest(response.text), self.assertRaises(ValueError):
+                await self.fetch(response)
+
+    async def test_server_error_raises(self):
+        with self.assertRaises(httpx.HTTPStatusError):
+            await self.fetch(httpx.Response(500))
+
+
+class GetBooksTest(unittest.IsolatedAsyncioTestCase):
+    async def fetch(self, response, token_ids=("t1", "t2")):
+        self.requests = []
+
+        def handle(request):
+            self.requests.append(request)
+            return response
+
+        async with PolymarketClient(transport=httpx.MockTransport(handle)) as client:
+            return await client.get_books(token_ids)
+
+    async def test_posts_all_tokens_in_one_request(self):
+        books = [{"asset_id": "t1", "bids": []}]
+        result = await self.fetch(httpx.Response(200, json=books), token_ids=["t1", "t2"])
+        [request] = self.requests
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.url.host, "clob.polymarket.com")
+        self.assertEqual(request.url.path, "/books")
+        self.assertEqual(json.loads(request.content), [{"token_id": "t1"}, {"token_id": "t2"}])
+        self.assertEqual(result, {"t1": {"asset_id": "t1", "bids": []}})
+
+    async def test_maps_by_asset_id_not_response_order(self):
+        books = [
+            {"asset_id": "t2", "bids": [{"price": "0.5", "size": "1"}]},
+            {"asset_id": "t1", "bids": []},
+        ]
+        result = await self.fetch(httpx.Response(200, json=books), token_ids=["t1", "t2"])
+        self.assertEqual(result["t1"]["asset_id"], "t1")
+        self.assertEqual(result["t2"]["asset_id"], "t2")
+        self.assertEqual(result["t2"]["bids"], [{"price": "0.5", "size": "1"}])
+
+    async def test_empty_input_sends_nothing(self):
+        result = await self.fetch(httpx.Response(200, json=[]), token_ids=[])
+        self.assertEqual(result, {})
+        self.assertEqual(self.requests, [])
+
+    async def test_non_list_body_raises(self):
+        with self.assertRaises(ValueError):
+            await self.fetch(httpx.Response(200, json={"error": "busy"}))
+
+    async def test_server_error_raises(self):
+        with self.assertRaises(httpx.HTTPStatusError):
+            await self.fetch(httpx.Response(500))

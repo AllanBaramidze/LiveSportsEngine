@@ -18,6 +18,7 @@ from collections import Counter
 from collections.abc import Sequence
 from datetime import timedelta
 
+from src.client.polymarket.team_names import same_team
 from src.database.models import Match
 from src.schemas.polymarket_matches import PolymarketGame
 
@@ -26,16 +27,6 @@ CLOSE_GAP = timedelta(hours=1)
 # Back-to-back NBA games of the same teams start 22+ hours apart; wrong Polymarket start times
 # seen so far are up to about 7 h off.
 MAX_GAP = timedelta(hours=12)
-
-
-def same_team(espn_name: str, polymarket_name: str) -> bool:
-    """Whether the names mean the same team: "New York Knicks" is "Knicks" and "New York Knicks".
-
-    The space stops "Charlotte Hornets" from matching "nets".
-    """
-    if not polymarket_name:
-        return False
-    return espn_name == polymarket_name or espn_name.endswith(" " + polymarket_name)
 
 
 def only_choices(pairs: Sequence[tuple[str, str]]) -> dict[str, str]:

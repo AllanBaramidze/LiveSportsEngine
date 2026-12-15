@@ -1,18 +1,22 @@
-"""Entry point: runs the ESPN polling loops until stopped.
+"""Entry point: runs the ESPN and Polymarket polling loops until stopped.
 
 Start it from the repo root with `uv run python -m src.main` (Postgres and Valkey must be up).
-Five independent loops run side by side. They hand work over through `matches`: the `status`
+Eight independent loops run side by side. They hand work over through `matches`: the `status`
 column (`pre` -> `in` -> `post`) and, for Polymarket, `poly_slug`. The only shared variable is
-an event that holds linking and predictions back until the first schedule run has finished:
+an event that holds linking, predictions and Polymarket work back until the first schedule run
+has finished:
 
 * daily schedule: add the next 7 days of games as `pre`;
 * pre-game check: flip games that have started from `pre` to `in`;
 * pregame predictions: overwrite ESPN's prediction on `pre` games starting soon;
 * in-game poll: save win-probability readings for `in` games and flip finished ones to `post`;
-* Polymarket link: find each live or upcoming game's Polymarket event and save its slug.
+* Polymarket link: find each live or upcoming game's Polymarket event and save its slug;
+* Polymarket market: create each linked game's moneyline market row once it starts soon;
+* Polymarket pregame snapshots: poll Gamma and CLOB for `pre` markets starting within 30 min;
+* Polymarket live snapshots: poll Gamma and CLOB for `in` markets every 10 seconds.
 
-This module decides *when* things run. What each step does lives in `services/espn_ingest.py`
-and `services/polymarket_link.py`.
+This module decides *when* things run. What each step does lives in `services/espn_ingest.py`,
+`services/polymarket_link.py` and `services/polymarket_snapshot.py`.
 """
 
 import asyncio
@@ -28,13 +32,15 @@ from src.database.database import SessionLocal, engine
 from src.database.repositories import matches
 from src.database.valkey import create_valkey
 from src.services.espn_ingest import (
+    MAX_OVERDUE,
     date_range,
     ingest_days,
     poll_in_game,
-    refresh_statuses,
     refresh_pregame,
+    refresh_statuses,
 )
 from src.services.polymarket_link import link_upcoming
+from src.services.polymarket_snapshot import create_markets, snapshot
 
 # Seconds to wait between runs of each loop (the wait starts after a run finishes).
 POLL_ONCE_DAY = 86400  # daily schedule: 24 h
@@ -42,6 +48,9 @@ POLL_SECONDS_INGAME = 10  # in-game poll
 POLL_PREGAME = 60  # pre-game check
 POLL_LINKS = 600  # Polymarket link: picks up late listings and retries after an outage
 POLL_PREDICTIONS = 600  # pregame predictions: 10 min
+POLL_MARKETS = 600  # Polymarket market rows: retries a failed fetch without hammering Gamma
+POLL_SNAPSHOTS_PREGAME = 60  # Polymarket pregame snapshots: 1 min
+POLL_SNAPSHOTS_LIVE = 10  # Polymarket live snapshots: 10 s
 PREDICTION_WINDOW = timedelta(hours=8)  # only games starting this soon get predictions
 # ESPN's `dates=` follows the US Eastern calendar, so "today" must too,
 # whatever timezone this machine (or a future server) is in.
@@ -87,7 +96,7 @@ async def query_pre() -> None:
     now = datetime.now(ESPN_TZ)
     async with SessionLocal() as session:
         games = await matches.list_due_pregame(
-            session, now=now, lead=timedelta(minutes=1), max_overdue=timedelta(hours=1))
+            session, now=now, lead=timedelta(minutes=1), max_overdue=MAX_OVERDUE)
     if not games:
         log.info("No games found")
         return
@@ -174,6 +183,62 @@ async def query_links(schedule_ready: asyncio.Event, warned: set[str]) -> None:
                 log.warning("[%s] no Polymarket link: %s", game.espn_id, game.matchup)
 
 
+async def query_markets(schedule_ready: asyncio.Event) -> None:
+    """Create the moneyline market row for linked games starting within 24 hours.
+
+    Args:
+        schedule_ready: Waited on, so a fresh database has games before the first run.
+    """
+    await schedule_ready.wait()
+    log.info("Querying Polymarket markets")
+    results = await create_markets()
+    failed = 0
+    created = 0
+    for espn_id, result in results.items():
+        if isinstance(result, BaseException):
+            failed += 1
+            log.error("[%s] Polymarket market failed: %r", espn_id, result)
+        elif result is not None:
+            created += 1
+    log.info("Created %d of %d Polymarket markets, %d failed", created, len(results), failed)
+
+
+async def query_snapshots_pregame(schedule_ready: asyncio.Event, valkey: GlideClient) -> None:
+    """Record pregame Polymarket snapshots for `pre` markets starting within 30 minutes.
+
+    Args:
+        schedule_ready: Waited on, so a fresh database has games before the first run.
+        valkey: Connected Valkey client holding each game's latest Polymarket observation.
+    """
+    await schedule_ready.wait()
+    results = await snapshot(valkey, ("pre",))
+    failed = 0
+    for espn_id, result in results.items():
+        if isinstance(result, BaseException):
+            failed += 1
+            log.error("[%s] Polymarket pregame snapshot failed: %r", espn_id, result)
+    if results:
+        log.info("Saved %d of %d pregame Polymarket snapshots", len(results) - failed, len(results))
+
+
+async def query_snapshots_live(schedule_ready: asyncio.Event, valkey: GlideClient) -> None:
+    """Record live Polymarket snapshots for every `in` market.
+
+    Args:
+        schedule_ready: Waited on, so a fresh database has games before the first run.
+        valkey: Connected Valkey client holding each game's latest Polymarket observation.
+    """
+    await schedule_ready.wait()
+    results = await snapshot(valkey, ("in",))
+    failed = 0
+    for espn_id, result in results.items():
+        if isinstance(result, BaseException):
+            failed += 1
+            log.error("[%s] Polymarket live snapshot failed: %r", espn_id, result)
+    if results:
+        log.info("Saved %d of %d live Polymarket snapshots", len(results) - failed, len(results))
+
+
 async def every(seconds: int, name: str, job: Callable[[], Awaitable[None]]) -> None:
     """Run `job` forever: run it, wait `seconds`, repeat.
 
@@ -195,7 +260,7 @@ async def every(seconds: int, name: str, job: Callable[[], Awaitable[None]]) -> 
 
 
 async def main() -> None:
-    """Connect to Valkey, run the five loops together, and clean up on exit.
+    """Connect to Valkey, run the eight loops together, and clean up on exit.
 
     The loops run inside an `asyncio.TaskGroup`: if one raises an unhandled error the others
     are cancelled too. The Valkey client and the database engine are always closed afterwards.
@@ -210,6 +275,21 @@ async def main() -> None:
             tg.create_task(every(POLL_PREDICTIONS, "predictions", partial(query_predictions, schedule_ready)))
             tg.create_task(every(POLL_SECONDS_INGAME, "ingame check", partial(query_ingame, valkey)))
             tg.create_task(every(POLL_LINKS, "polymarket link", partial(query_links, schedule_ready, set())))
+            tg.create_task(every(POLL_MARKETS, "polymarket markets", partial(query_markets, schedule_ready)))
+            tg.create_task(
+                every(
+                    POLL_SNAPSHOTS_PREGAME,
+                    "polymarket pregame snapshots",
+                    partial(query_snapshots_pregame, schedule_ready, valkey),
+                )
+            )
+            tg.create_task(
+                every(
+                    POLL_SNAPSHOTS_LIVE,
+                    "polymarket live snapshots",
+                    partial(query_snapshots_live, schedule_ready, valkey),
+                )
+            )
     finally:
         await valkey.close()
         await engine.dispose()
